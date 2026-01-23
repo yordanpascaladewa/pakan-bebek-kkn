@@ -1,272 +1,152 @@
 import { useRouter } from 'next/router';
-import { useState, useEffect } from 'react';
-import Link from 'next/link';
+import useSWR from 'swr';
 import Head from 'next/head';
+
+// Fetcher untuk SWR
+const fetcher = (url) => fetch(url).then((res) => res.json());
 
 export default function DetailAlat() {
   const router = useRouter();
-  const { id } = router.query; 
+  const { id } = router.query;
 
-  const [dataAlat, setDataAlat] = useState(null);
-  const [showModal, setShowModal] = useState(false);
-  const [loadingFeed, setLoadingFeed] = useState(false);
+  // Realtime update tiap 2 detik
+  const { data: result, error } = useSWR(id ? `/api/cekalat?id=${id}` : null, fetcher, {
+    refreshInterval: 2000, 
+  });
+
+  // Tampilan Loading
+  if (!result && !error) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 text-gray-400 font-mono animate-pulse">
+        CONNECTING TO SATELLITE...
+      </div>
+    );
+  }
   
-  // STATE SIMULASI
-  const [isSimulating, setIsSimulating] = useState(false);
-  const [simulatedBerat, setSimulatedBerat] = useState(0);
+  const data = result?.data; 
+  if (!data) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-100 text-red-500 font-bold">
+        ALAT TIDAK DITEMUKAN
+      </div>
+    );
+  }
 
-  // State Form Manual
-  const [inputKg, setInputKg] = useState(1);
-  const [selectedSekat, setSelectedSekat] = useState(id || 'sekat_1');
-
-  // Config Dummy Status Sekat
-  const listSekat = [
-    { id: 'Sekat 1', label: 'Sekat 1', active: true },
-    { id: 'Sekat 2', label: 'Sekat 2', active: false }, 
-    { id: 'Sekat 3', label: 'Sekat 3', active: false }, 
-    { id: 'Sekat 4', label: 'Sekat 4', active: false }, 
-  ];
-
-  // JADWAL PAKAN (Updated Sesuai Request)
-  const jadwal = [
-    { id: 1, waktu: '09:00', label: 'Pagi', jumlah: 7, done: true },
-    { id: 2, waktu: '15:00', label: 'Sore', jumlah: 8, done: false },
-  ];
-
-  // Update selectedSekat kalau ID URL berubah
-  useEffect(() => {
-    if(id) setSelectedSekat(id);
-  }, [id]);
-
-  // Ambil Data Realtime
-  useEffect(() => {
-    if(!id) return;
-    const ambilData = async () => {
-      try {
-        const res = await fetch(`/api/update?id=${id}`); 
-        const json = await res.json();
-        // Kalau lagi simulasi, jangan timpa data visual dengan data DB dulu
-        if (json.success && !isSimulating) {
-            setDataAlat(json.data);
-        }
-      } catch (err) { console.error(err); }
-    };
-    ambilData();
-    const interval = setInterval(ambilData, 2000); 
-    return () => clearInterval(interval);
-  }, [id, isSimulating]); // Dependency ditambah isSimulating
-
-  // --- FUNGSI SIMULASI VISUAL ---
-  const runSimulation = (target) => {
-    setIsSimulating(true);
-    let current = 0;
-    const step = 0.2; // Nambah setiap 0.2 kg
-    const speed = 100; // Kecepatan update (ms)
-
-    const timer = setInterval(() => {
-        current += step;
-        
-        // Cek kalau udah nyampe target
-        if (current >= target) {
-            current = target;
-            clearInterval(timer);
-            setIsSimulating(false);
-            
-            // Simpan hasil akhir ke Database "Pura-pura" biar permanen
-            // (Nembak API update biar kalau direfresh angkanya tetep segitu)
-            fetch(`/api/update?id=${selectedSekat}&ember=${target}`);
-        }
-        
-        setSimulatedBerat(parseFloat(current.toFixed(1)));
-    }, speed);
-  };
-
-  // FUNGSI EKSEKUSI PAKAN
-  const handleKirimPerintah = async () => {
-    setLoadingFeed(true);
-    try {
-        // 1. Kirim perintah ke Backend (Trigger)
-        const res = await fetch('/api/trigger', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: selectedSekat, kg: inputKg }) 
-        });
-        
-        if (res.ok) {
-            setShowModal(false); 
-            // 2. Jalankan Animasi Simulasi
-            runSimulation(inputKg);
-        } else {
-            alert("Gagal mengirim perintah.");
-        }
-    } catch (error) {
-        alert("Terjadi kesalahan koneksi.");
-    }
-    setLoadingFeed(false);
-  };
-
-  // HITUNGAN VISUAL
-  // 1. Storage
-  const maxStorage = 20; 
-  const beratStorage = dataAlat ? dataAlat.berat_storage : 20; 
-  const persenStorage = (beratStorage / maxStorage) * 100;
-
-  // 2. Ember (Pake logika: Kalo simulasi jalan, pake data simulasi. Kalo enggak, pake data DB)
-  const maxEmber = 10;   
-  const beratEmberDisplay = isSimulating ? simulatedBerat : (dataAlat ? dataAlat.berat_ember : 0);
-  const persenEmber = (beratEmberDisplay / maxEmber) * 100;
+  // --- LOGIKA STATUS ---
+  const batasAman = 7.0; 
+  const kapasitasMax = 50.0; // Anggap gudang penuh di 50kg (Buat visual bar)
   
+  const isBahaya = data.berat_storage < batasAman;
+  const persentase = Math.min((data.berat_storage / kapasitasMax) * 100, 100); // Max 100%
+
   return (
-    <div className="min-h-screen bg-gray-50 font-sans pb-10">
+    <div className={`min-h-screen transition-all duration-700 ease-in-out flex flex-col items-center justify-center p-4 md:p-8
+      ${isBahaya ? 'bg-gradient-to-br from-red-50 via-red-100 to-rose-200' : 'bg-gradient-to-br from-emerald-50 via-teal-100 to-cyan-200'}`}>
+      
       <Head>
-        <title>Detail Kandang</title>
+        <title>Smart Storage Monitor</title>
       </Head>
 
-      {/* --- POPUP MODAL --- */}
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setShowModal(false)}></div>
-            <div className="bg-white rounded-3xl w-full max-w-sm p-6 relative z-10 animate-bounce-in shadow-2xl">
-                <h3 className="text-xl font-bold text-gray-800 mb-1">Beri Pakan Manual</h3>
-                <p className="text-gray-400 text-sm mb-6">Pengisian ember pakan</p>
-                
-                <div className="mb-5">
-                    <label className="block text-xs font-bold text-gray-500 uppercase mb-2">Target Pakan (Kg)</label>
-                    <div className="flex items-center gap-4">
-                        <button onClick={() => setInputKg(prev => Math.max(1, prev - 0.5))} className="w-10 h-10 rounded-xl bg-gray-100 font-bold hover:bg-gray-200">-</button>
-                        <div className="flex-1 bg-gray-50 rounded-xl h-10 flex items-center justify-center border border-gray-200">
-                            <input type="number" value={inputKg} onChange={(e) => setInputKg(parseFloat(e.target.value))} className="bg-transparent text-center font-bold text-gray-800 w-full outline-none"/>
-                        </div>
-                        <button onClick={() => setInputKg(prev => prev + 0.5)} className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-600 font-bold hover:bg-emerald-200">+</button>
-                    </div>
-                </div>
-
-                <button onClick={handleKirimPerintah} disabled={loadingFeed} className="w-full py-3 rounded-xl font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-lg shadow-emerald-200 transition">
-                    {loadingFeed ? 'Memproses...' : `ISI ${inputKg} KG PAKAN`}
-                </button>
-            </div>
-        </div>
-      )}
-
-      {/* HEADER */}
-      <div className="bg-emerald-600 px-6 pt-8 pb-20 rounded-b-[2.5rem] shadow-lg relative z-0">
-         <div className="flex items-center gap-4">
-            <Link href="/">
-                <div className="bg-white/20 p-2 rounded-xl backdrop-blur-sm cursor-pointer hover:bg-white/30 transition text-white">
-                    🔙
-                </div>
-            </Link>
-            <h1 className="text-white text-xl font-bold">Kontrol Pakan</h1>
-         </div>
-      </div>
-
-      <div className="px-5 -mt-16 relative z-10 max-w-md mx-auto space-y-5">
+      {/* CONTAINER UTAMA (Lebar Maksimal di Laptop 4XL) */}
+      <main className="w-full max-w-4xl bg-white/60 backdrop-blur-xl rounded-[2.5rem] shadow-2xl border border-white/50 p-6 md:p-12 overflow-hidden relative">
         
-        {/* KARTU 1: STORAGE UTAMA */}
-        <div className="bg-white p-5 rounded-3xl shadow-lg border border-gray-100 flex items-center justify-between">
-            <div>
-                <h2 className="text-gray-400 text-[10px] font-bold uppercase tracking-wider">Storage Pakan</h2>
-                <p className="text-3xl font-bold text-gray-800">{beratStorage} <span className="text-sm text-gray-400 font-normal">Kg</span></p>
-                <div className="flex items-center gap-1 mt-1">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                    <p className="text-xs text-emerald-600 font-medium">Stok Aman</p>
-                </div>
-            </div>
-            {/* Donut Chart Simple */}
-            <div className="relative w-20 h-20 flex items-center justify-center">
-                <svg className="w-full h-full transform -rotate-90">
-                    <circle cx="40" cy="40" r="32" stroke="#f3f4f6" strokeWidth="6" fill="transparent"/>
-                    <circle cx="40" cy="40" r="32" stroke="#10b981" strokeWidth="6" fill="transparent"
-                        strokeDasharray={201} strokeDashoffset={201 - (201 * persenStorage) / 100} strokeLinecap="round" />
-                </svg>
-                <span className="absolute text-[10px] font-bold text-gray-600">{Math.round(persenStorage)}%</span>
-            </div>
+        {/* Hiasan Background Blobs */}
+        <div className={`absolute -top-20 -right-20 w-64 h-64 rounded-full mix-blend-multiply filter blur-3xl opacity-30 animate-blob
+          ${isBahaya ? 'bg-red-300' : 'bg-green-300'}`}></div>
+        <div className={`absolute -bottom-20 -left-20 w-64 h-64 rounded-full mix-blend-multiply filter blur-3xl opacity-30 animate-blob animation-delay-2000
+          ${isBahaya ? 'bg-orange-300' : 'bg-cyan-300'}`}></div>
+
+        {/* HEADER */}
+        <div className="relative z-10 flex flex-col md:flex-row justify-between items-center mb-10 border-b border-gray-200/50 pb-6">
+          <div className="text-center md:text-left">
+            <h1 className="text-3xl md:text-5xl font-black text-gray-800 tracking-tight">
+              MONITOR GUDANG
+            </h1>
+            <p className="text-sm font-mono text-gray-500 mt-1">ID: {data.id_alat}</p>
+          </div>
+          
+          {/* Badge Live Status */}
+          <div className="mt-4 md:mt-0 flex items-center gap-2 bg-white px-4 py-2 rounded-full shadow-sm border border-gray-100">
+            <span className="relative flex h-3 w-3">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-green-400 opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-3 w-3 bg-green-500"></span>
+            </span>
+            <span className="text-xs font-bold text-gray-600 tracking-wider">SYSTEM ONLINE</span>
+          </div>
         </div>
 
-        {/* KARTU 2: EMBER PENAKAR (ANIMASI DISINI) */}
-        <div className={`p-6 rounded-3xl border shadow-lg transition-all duration-500 overflow-hidden relative
-            ${isSimulating ? 'bg-orange-50 border-orange-300 ring-2 ring-orange-200' : 'bg-white border-orange-100'}
-        `}>
-            {/* Background Animation Pas Ngisi */}
-            {isSimulating && (
-                <div className="absolute inset-0 bg-orange-100/50 flex items-center justify-center z-0">
-                    <div className="w-40 h-40 bg-orange-400/10 rounded-full animate-ping"></div>
-                </div>
-            )}
-
-            <div className="relative z-10">
-                <div className="flex justify-between items-start mb-2">
-                    <div>
-                        <h2 className="text-orange-600/70 text-[10px] font-bold uppercase tracking-wider flex items-center gap-1">
-                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3 h-3"><path d="M10 2a.75.75 0 01.75.75v1.5H18a.75.75 0 01.75.75v5.5a.75.75 0 01-.75.75h-1.5v5a2 2 0 01-2 2h-9a2 2 0 01-2-2v-5H2a.75.75 0 01-.75-.75V5a.75.75 0 01.75-.75h7.25v-1.5A.75.75 0 0110 2z" /></svg>
-                            Ember Pakan
-                        </h2>
-                        {/* ANGKA UTAMA */}
-                        <p className={`text-4xl font-black mt-1 transition-all ${isSimulating ? 'text-orange-600 scale-110 origin-left' : 'text-gray-800'}`}>
-                            {beratEmberDisplay} <span className="text-lg font-bold text-gray-400">Kg</span>
-                        </p>
-                    </div>
-                    <div className="text-right">
-                         <span className={`text-[10px] font-bold px-2 py-1 rounded-full border uppercase
-                            ${isSimulating 
-                                ? 'bg-orange-500 text-white border-orange-600 animate-pulse' 
-                                : 'bg-gray-100 text-gray-500 border-gray-200'}
-                         `}>
-                            {isSimulating ? 'Sedang Mengisi...' : 'Standby'}
-                        </span>
-                    </div>
-                </div>
-
-                {/* Bar Progress */}
-                <div className="mt-4">
-                    <div className="flex justify-between text-[10px] font-bold text-gray-400 mb-1">
-                        <span>0 Kg</span>
-                        <span>{maxEmber} Kg (Max)</span>
-                    </div>
-                    <div className="w-full bg-gray-100 rounded-full h-3 overflow-hidden box-border border border-gray-100">
-                        <div 
-                            className="h-full bg-orange-500 rounded-full transition-all duration-300 ease-out relative" 
-                            style={{ width: `${persenEmber}%` }}
-                        >
-                            {isSimulating && <div className="absolute inset-0 bg-white/30 animate-pulse"></div>}
-                        </div>
-                    </div>
-                </div>
+        {/* KONTEN UTAMA */}
+        <div className="relative z-10 grid grid-cols-1 md:grid-cols-2 gap-10 items-center">
+          
+          {/* KOLOM KIRI: ANGKA BESAR */}
+          <div className="text-center md:text-left space-y-2">
+            <p className="text-gray-400 font-bold text-sm tracking-[0.2em] uppercase">
+              Berat Aktual
+            </p>
+            <div className="flex items-baseline justify-center md:justify-start gap-2">
+              <span className={`text-8xl md:text-9xl font-black tracking-tighter transition-colors duration-300
+                ${isBahaya ? 'text-red-600 drop-shadow-sm' : 'text-gray-800 drop-shadow-sm'}`}>
+                {data.berat_storage}
+              </span>
+              <span className="text-2xl md:text-4xl text-gray-400 font-bold">Kg</span>
             </div>
+            
+            {/* STATUS BADGE */}
+            <div className={`inline-flex items-center gap-3 px-5 py-3 rounded-xl font-bold text-sm md:text-lg transition-all duration-300 mt-4
+              ${isBahaya ? 'bg-red-500 text-white shadow-lg shadow-red-500/30' : 'bg-emerald-500 text-white shadow-lg shadow-emerald-500/30'}`}>
+              {isBahaya ? (
+                <>
+                  <svg className="w-6 h-6 animate-bounce" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                  </svg>
+                  <span>STOK KRITIS! ISI SEGERA</span>
+                </>
+              ) : (
+                <>
+                  <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  <span>STOK AMAN TERKENDALI</span>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* KOLOM KANAN: VISUAL BAR (TANK) */}
+          <div className="w-full bg-gray-200/50 rounded-3xl p-2 h-64 md:h-80 relative flex flex-col justify-end overflow-hidden border border-white">
+            {/* Bar Fill */}
+            <div 
+              className={`w-full rounded-2xl transition-all duration-1000 ease-out relative flex items-center justify-center
+                ${isBahaya ? 'bg-gradient-to-t from-red-500 to-rose-400' : 'bg-gradient-to-t from-emerald-500 to-teal-400'}`}
+              style={{ height: `${persentase}%`, minHeight: '10%' }}
+            >
+              {/* Efek Gelombang simple */}
+              <div className="absolute inset-0 bg-white/20 animate-pulse"></div>
+              <span className="relative text-white font-bold text-xl drop-shadow-md">
+                {Math.round(persentase)}%
+              </span>
+            </div>
+            
+            {/* Grid Lines (Garis Takaran) */}
+            <div className="absolute inset-0 pointer-events-none flex flex-col justify-between p-4 opacity-30">
+               <div className="border-t border-gray-600 w-full text-right text-xs">Full</div>
+               <div className="border-t border-gray-600 w-full text-right text-xs">75%</div>
+               <div className="border-t border-gray-600 w-full text-right text-xs">50%</div>
+               <div className="border-t border-gray-600 w-full text-right text-xs">25%</div>
+               <div className="border-t border-gray-600 w-full text-right text-xs">Empty</div>
+            </div>
+          </div>
+          
         </div>
 
-        {/* LIST JADWAL (UPDATED) */}
-        <div>
-            <h3 className="text-gray-800 font-bold mb-3 ml-1 text-sm">Jadwal Pakan Otomatis</h3>
-            <div className="space-y-3">
-                {jadwal.map((item) => (
-                    <div key={item.id} className="bg-white p-4 rounded-2xl border border-gray-100 flex justify-between items-center shadow-sm">
-                        <div className="flex items-center gap-4">
-                            <div className={`w-12 h-12 rounded-xl flex items-center justify-center font-bold text-sm ${item.label === 'Pagi' ? 'bg-blue-50 text-blue-600' : 'bg-indigo-50 text-indigo-600'}`}>
-                                {item.waktu}
-                            </div>
-                            <div>
-                                <p className="font-bold text-gray-800">Jatah {item.label}</p>
-                                <p className="text-xs text-gray-400 font-medium">{item.jumlah} Kg Pakan</p>
-                            </div>
-                        </div>
-                        {item.done ? (
-                            <div className="bg-green-100 text-green-700 p-1.5 rounded-full">✓</div>
-                        ) : (
-                            <span className="text-[10px] font-bold text-gray-400 bg-gray-50 px-2 py-1 rounded-md border border-gray-100">Menunggu</span>
-                        )}
-                    </div>
-                ))}
-            </div>
+        {/* FOOTER */}
+        <div className="mt-12 text-center border-t border-gray-200/50 pt-6">
+          <p className="text-xs text-gray-400 font-mono">
+            Last Sync: {new Date().toLocaleTimeString()} • Server: Vercel Network
+          </p>
         </div>
-        
-        {/* TOMBOL ACTION */}
-        <button onClick={() => setShowModal(true)} className="w-full bg-white border-2 border-dashed border-emerald-300 text-emerald-600 font-bold py-4 rounded-2xl hover:bg-emerald-50 transition active:scale-95 flex justify-center gap-2 shadow-sm">
-            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
-            BERI PAKAN MANUAL
-        </button>
 
-      </div>
+      </main>
     </div>
   );
 }
